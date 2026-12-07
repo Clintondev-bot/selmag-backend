@@ -1,0 +1,128 @@
+# Pipeline de la CAPA DE NEGOCIO (API Node.js + Express) de SELMAG
+#
+# Se ejecuta en el agente autohospedado instalado en vm-selmag (pool "selmag-vm"),
+# así que los contenedores se construyen y se publican en la misma VM.
+#
+#   Etapa 1  Prueba de integración: levanta un PostgreSQL 16 temporal con el
+#            init.sql REAL del repositorio selmag-database y ejecuta las pruebas
+#            de la API contra esa base.
+#   Etapa 2  Build: construye la imagen Docker selmag-backend.
+#   Etapa 3  Deploy: reemplaza el contenedor selmag-api en producción y
+#            comprueba /api/health.
+
+trigger:
+  branches:
+    include: [main]
+
+pr:
+  branches:
+    include: [main]
+
+resources:
+  repositories:
+    - repository: database           # el código real de la capa de datos
+      type: github
+      name: Clintondev-bot/selmag-database
+      endpoint: github-selmag         # conexión de servicio creada en Azure DevOps
+      ref: main
+
+pool:
+  name: selmag-vm
+
+variables:
+  imagen: selmag-backend
+  redPrueba: selmag-test-$(Build.BuildId)
+  dbPrueba: selmag-db-test-$(Build.BuildId)
+
+stages:
+  - stage: Pruebas
+    displayName: Prueba de integración con PostgreSQL
+    jobs:
+      - job: integracion
+        displayName: API contra base de datos real
+        steps:
+          - checkout: self
+          - checkout: database
+
+          - script: |
+              set -e
+              docker network create $(redPrueba)
+              docker run -d --name $(dbPrueba) --network $(redPrueba) \
+                -e POSTGRES_DB=selmag -e POSTGRES_USER=selmag_app -e POSTGRES_PASSWORD=prueba \
+                -v "$(Build.SourcesDirectory)/selmag-database/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro" \
+                postgres:16-alpine
+              # pg_isready por TCP solo responde cuando ya terminó de cargar init.sql
+              for i in $(seq 1 30); do
+                if docker exec $(dbPrueba) pg_isready -h 127.0.0.1 -U selmag_app -d selmag >/dev/null 2>&1; then
+                  echo "PostgreSQL listo"; exit 0
+                fi
+                sleep 2
+              done
+              docker logs $(dbPrueba); exit 1
+            displayName: Levantar PostgreSQL temporal con init.sql
+
+          - script: |
+              docker run --rm --network $(redPrueba) \
+                -v "$(Build.SourcesDirectory)/selmag-backend:/app" -w /app \
+                -e PGHOST=$(dbPrueba) -e PGPORT=5432 -e PGDATABASE=selmag \
+                -e PGUSER=selmag_app -e PGPASSWORD=prueba \
+                node:22-alpine sh -c "npm ci && npm test"
+            displayName: Ejecutar pruebas de la API (npm test)
+
+          - task: PublishTestResults@2
+            displayName: Publicar resultados de las pruebas
+            condition: succeededOrFailed()
+            inputs:
+              testResultsFormat: JUnit
+              testResultsFiles: selmag-backend/test-results.xml
+              searchFolder: $(Build.SourcesDirectory)
+              testRunTitle: API SELMAG
+
+          - script: |
+              docker rm -f $(dbPrueba) || true
+              docker network rm $(redPrueba) || true
+              # node_modules quedó con dueño root dentro del contenedor
+              docker run --rm -v "$(Build.SourcesDirectory)/selmag-backend:/app" alpine \
+                rm -rf /app/node_modules /app/test-results.xml || true
+            displayName: Limpiar contenedores de prueba
+            condition: always()
+
+  - stage: Build
+    displayName: Construir imagen Docker
+    dependsOn: Pruebas
+    jobs:
+      - job: imagen
+        steps:
+          - checkout: self
+          - script: |
+              set -e
+              docker build -t $(imagen):$(Build.BuildId) -t $(imagen):latest .
+              docker image ls $(imagen)
+            displayName: docker build $(imagen)
+
+  - stage: Deploy
+    displayName: Desplegar en vm-selmag
+    dependsOn: Build
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - deployment: produccion
+        displayName: Publicar selmag-api
+        environment: produccion
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - script: |
+                    set -e
+                    cd /opt/selmag
+                    BACKEND_TAG=$(Build.BuildId) docker compose up -d --no-deps backend
+                    # El contenedor nuevo puede tener otra IP: Nginx vuelve a resolver "backend"
+                    docker exec selmag-web nginx -s reload
+                    # Guardar la versión publicada para próximos despliegues
+                    sed -i '/^BACKEND_TAG=/d' .env && echo "BACKEND_TAG=$(Build.BuildId)" >> .env
+                    for i in $(seq 1 15); do
+                      if curl -fs http://localhost/api/health; then echo; echo "Despliegue OK"; exit 0; fi
+                      sleep 2
+                    done
+                    docker compose logs --tail=50 backend; exit 1
+                  displayName: Actualizar contenedor y probar /api/health
