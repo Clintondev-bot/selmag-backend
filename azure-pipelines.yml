@@ -4,8 +4,8 @@
 # así que los contenedores se construyen y se publican en la misma VM.
 #
 #   Etapa 1  Prueba de integración: levanta un PostgreSQL 16 temporal con el
-#            init.sql REAL del repositorio selmag-database y ejecuta las pruebas
-#            de la API contra esa base.
+#            init.sql y las migraciones REALES del repositorio selmag-database
+#            y ejecuta las pruebas de la API contra esa base.
 #   Etapa 2  Build: construye la imagen Docker selmag-backend.
 #   Etapa 3  Deploy: reemplaza el contenedor selmag-api en producción y
 #            comprueba /api/health.
@@ -62,6 +62,14 @@ stages:
             displayName: Levantar PostgreSQL temporal con init.sql
 
           - script: |
+              set -e
+              for f in "$(Build.SourcesDirectory)"/selmag-database/migraciones/*.sql; do
+                echo "== Aplicando $(basename "$f") =="
+                docker exec -i $(dbPrueba) psql -q -U selmag_app -d selmag -v ON_ERROR_STOP=1 < "$f"
+              done
+            displayName: Aplicar migraciones de selmag-database
+
+          - script: |
               docker run --rm --network $(redPrueba) \
                 -v "$(Build.SourcesDirectory)/selmag-backend:/app" -w /app \
                 -e PGHOST=$(dbPrueba) -e PGPORT=5432 -e PGDATABASE=selmag \
@@ -115,6 +123,8 @@ stages:
                 - script: |
                     set -e
                     cd /opt/selmag
+                    # Secreto para firmar las sesiones (se crea una sola vez)
+                    grep -q '^JWT_SECRET=' .env || echo "JWT_SECRET=$(openssl rand -hex 32)" >> .env
                     BACKEND_TAG=$(Build.BuildId) docker compose up -d --no-deps backend
                     # El contenedor nuevo puede tener otra IP: Nginx vuelve a resolver "backend"
                     docker exec selmag-web nginx -s reload
