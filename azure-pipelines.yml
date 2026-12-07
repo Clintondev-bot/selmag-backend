@@ -121,7 +121,7 @@ stages:
                     # Guardar la versión publicada para próximos despliegues
                     sed -i '/^BACKEND_TAG=/d' .env && echo "BACKEND_TAG=$(Build.BuildId)" >> .env
                     for i in $(seq 1 15); do
-                      if curl -fs http://localhost/api/health; then echo; echo "Despliegue OK"; exit 0; fi
+                      if curl -fs http://localhost/api/health | grep -q '"version":"$(Build.BuildId)"'; then echo "Despliegue OK: versión $(Build.BuildId) en línea"; exit 0; fi
                       sleep 2
                     done
                     docker compose logs --tail=50 backend; exit 1
