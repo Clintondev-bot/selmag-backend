@@ -30,6 +30,7 @@ pool:
   name: selmag-vm
 
 variables:
+  acr: selmagclinton.azurecr.io      # Azure Container Registry
   imagen: selmag-backend
   redPrueba: selmag-test-$(Build.BuildId)
   dbPrueba: selmag-db-test-$(Build.BuildId)
@@ -120,6 +121,17 @@ stages:
           runOnce:
             deploy:
               steps:
+                - script: |
+                    set -e
+                    # Guarda la imagen en Azure Container Registry: de ahí la descarga Kubernetes
+                    set -a; . /opt/selmag/.env; set +a
+                    echo "$ACR_CLAVE" | docker login $(acr) -u "$ACR_USUARIO" --password-stdin
+                    docker tag $(imagen):$(Build.BuildId) $(acr)/$(imagen):$(Build.BuildId)
+                    docker tag $(imagen):$(Build.BuildId) $(acr)/$(imagen):latest
+                    docker push $(acr)/$(imagen):$(Build.BuildId)
+                    docker push $(acr)/$(imagen):latest
+                  displayName: Subir la imagen a Azure Container Registry
+
                 - script: |
                     set -e
                     export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
