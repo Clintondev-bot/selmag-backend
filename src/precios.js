@@ -6,7 +6,7 @@ const METODOS_ENTREGA = ['RECOJO', 'LIMA', 'PROVINCIA'];
 const redondear = (n) => Math.round(n * 100) / 100;
 
 function descuentoPorVolumen(cantidad) {
-  if (cantidad >= 10) return 10;
+  if (cantidad >= 10) return 8;
   if (cantidad >= 5) return 5;
   return 0;
 }
