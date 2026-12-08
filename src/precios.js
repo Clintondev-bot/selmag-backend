@@ -1,9 +1,3 @@
-// Reglas de precios de SELMAG (sin acceso a base de datos, fáciles de probar).
-//   - Descuento por volumen en cada línea: 5 % desde 5 unidades, 8 % desde 10.
-//   - Envío: recojo en tienda gratis; Lima S/ 15 (gratis desde S/ 500);
-//     provincia S/ 35.
-//   - Todos los precios incluyen IGV.
-
 const ENVIO_LIMA = 15;
 const ENVIO_PROVINCIA = 35;
 const ENVIO_GRATIS_DESDE = 500;
@@ -12,7 +6,7 @@ const METODOS_ENTREGA = ['RECOJO', 'LIMA', 'PROVINCIA'];
 const redondear = (n) => Math.round(n * 100) / 100;
 
 function descuentoPorVolumen(cantidad) {
-  if (cantidad >= 10) return 8;
+  if (cantidad >= 10) return 10;
   if (cantidad >= 5) return 5;
   return 0;
 }
